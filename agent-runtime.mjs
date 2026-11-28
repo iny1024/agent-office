@@ -1,10 +1,19 @@
 /**
- * Agent Runtime - Process manager for Claude Code agent spawning.
+ * Agent Runtime - Process manager for agent tasks.
  * Shared by both vite.config.ts (dev) and server.mjs (prod).
+ *
+ * 두뇌 교체 (gemini-brain): 원래는 `claude -p` (Claude Code CLI, 유료 구독
+ * 필요)를 자식 프로세스로 띄워서 에이전트를 돌렸지만, 지금은 Gemini 무료
+ * API를 쓰는 gemini-brain.mjs로 일을 넘긴다. 공개 인터페이스
+ * (registerAgent / dispatchTask / cancelTask / getAgentStatus /
+ * getAllAgentStatuses / startTaskQueue / shutdownAll / setProjectRoot)는
+ * 그대로라서 vite.config.ts나 server.mjs는 손댈 필요가 없다.
+ *
+ * 참고: API 방식은 텍스트로만 답한다. Claude Code처럼 노트북 파일을 직접
+ * 고치거나 명령을 실행할 수는 없고, 결과물은 텍스트로 작업 결과에 저장된다.
  */
-import { spawn } from 'node:child_process'
+import { runBrainTask, setBrainProjectRoot } from './gemini-brain.mjs'
 
-const CLAUDE_CMD = process.env.CLAUDE_CMD || 'claude'
 const MAX_RESULT_LEN = 2000
 let projectRoot = process.cwd()
 
@@ -14,9 +23,10 @@ let projectRoot = process.cwd()
  */
 export function setProjectRoot(dir) {
   projectRoot = dir
+  setBrainProjectRoot(dir)
 }
 
-/** @type {Map<string, { agentId: string, name: string, role: string, systemPrompt: string, runtimeConfig: Record<string, unknown>, currentTask: { assignmentId: string, childProcess: import('child_process').ChildProcess } | null }>} */
+/** @type {Map<string, { agentId: string, name: string, role: string, systemPrompt: string, runtimeConfig: Record<string, unknown>, currentTask: { assignmentId: string, controller: AbortController } | null }>} */
 const registry = new Map()
 
 /** @type {ReturnType<typeof setInterval> | null} */
@@ -45,7 +55,7 @@ export function registerAgent(agentId, name, role, systemPrompt = '', runtimeCon
 }
 
 /**
- * Unregister an agent and kill any in-flight subprocess.
+ * Unregister an agent and abort any in-flight task.
  * @param {string} agentId
  */
 export function unregisterAgent(agentId) {
@@ -53,16 +63,16 @@ export function unregisterAgent(agentId) {
   if (!entry) return
   if (entry.currentTask) {
     try {
-      entry.currentTask.childProcess.kill('SIGTERM')
-    } catch { /* already dead */ }
-    console.log(`[agent-runtime] Killed running task for agent: ${agentId}`)
+      entry.currentTask.controller.abort()
+    } catch { /* already finished */ }
+    console.log(`[agent-runtime] Aborted running task for agent: ${agentId}`)
   }
   registry.delete(agentId)
   console.log(`[agent-runtime] Unregistered agent: ${agentId}`)
 }
 
 /**
- * Dispatch a task to an agent via `claude -p`.
+ * Dispatch a task to an agent via the Gemini brain (gemini-brain.mjs).
  * @param {string} agentId
  * @param {{ id: string, taskTitle: string, taskBrief: string }} assignment
  * @param {{ onStart: (id: string) => void|Promise<void>, onComplete: (id: string, result: string) => void|Promise<void>, onError: (id: string, error: string) => void|Promise<void> }} callbacks
@@ -79,127 +89,49 @@ export function dispatchTask(agentId, assignment, callbacks) {
     return false
   }
 
-  const prompt = entry.systemPrompt
-    ? `${entry.systemPrompt}\n\nTask: ${assignment.taskTitle}\n\n${assignment.taskBrief || ''}\n\nProvide your response directly.`
-    : `You are ${entry.name}, a ${entry.role}.\n\nTask: ${assignment.taskTitle}\n\n${assignment.taskBrief || ''}\n\nProvide your response directly.`
-
-  const maxTurns = String(entry.runtimeConfig.maxTurns || 3)
   const timeoutMs = (entry.runtimeConfig.timeoutSec || 300) * 1000
-
-  const args = [
-    '-p', prompt,
-    '--output-format', 'json',
-    '--max-turns', maxTurns,
-  ]
-
-  // Only add --dangerously-skip-permissions if mode is not 'readonly'
-  if (entry.runtimeConfig.mode !== 'readonly') {
-    args.push('--dangerously-skip-permissions')
-  }
-
-  // Add allowed tools if specified
-  if (entry.runtimeConfig.allowedTools) {
-    try {
-      const tools = typeof entry.runtimeConfig.allowedTools === 'string'
-        ? JSON.parse(entry.runtimeConfig.allowedTools)
-        : entry.runtimeConfig.allowedTools
-      if (Array.isArray(tools) && tools.length > 0) {
-        for (const tool of tools) {
-          args.push('--allowedTools', String(tool).trim())
-        }
-      }
-    } catch { /* invalid JSON, skip */ }
-  }
+  const controller = new AbortController()
+  entry.currentTask = { assignmentId: assignment.id, controller }
 
   console.log(`[agent-runtime] Dispatching task "${assignment.taskTitle}" to ${agentId}`)
-
-  const spawnOpts = {
-    stdio: ['ignore', 'pipe', 'pipe'],
-    timeout: timeoutMs,
-  }
-
-  // Use custom working directory if specified, fallback to project root
-  spawnOpts.cwd = entry.runtimeConfig.workingDir || projectRoot
-
-  const child = spawn(CLAUDE_CMD, args, spawnOpts)
-
-  entry.currentTask = { assignmentId: assignment.id, childProcess: child }
 
   // Notify start
   Promise.resolve(callbacks.onStart(assignment.id)).catch(err =>
     console.error(`[agent-runtime] onStart callback error:`, err)
   )
 
-  let stdout = ''
-  let stderr = ''
-
-  child.stdout.on('data', (chunk) => {
-    stdout += chunk
-    if (callbacks.onOutput) {
-      // Try to extract readable text from JSON chunks for live display
-      let displayText = chunk.toString()
-      try {
-        const parsed = JSON.parse(displayText.trim())
-        if (parsed.result) displayText = parsed.result
-        else if (parsed.text) displayText = parsed.text
-        else if (parsed.content) displayText = parsed.content
-      } catch { /* not JSON, use raw */ }
-      Promise.resolve(callbacks.onOutput(assignment.id, displayText)).catch(() => {})
-    }
+  runBrainTask({
+    agentId,
+    agentName: entry.name,
+    agentRole: entry.role,
+    systemPrompt: entry.systemPrompt,
+    assignment,
+    timeoutMs,
+    signal: controller.signal,
+    onChunk: callbacks.onOutput
+      ? (chunk) => Promise.resolve(callbacks.onOutput(assignment.id, chunk)).catch(() => {})
+      : undefined,
   })
-  child.stderr.on('data', (chunk) => { stderr += chunk })
-
-  child.on('close', (code) => {
-    entry.currentTask = null
-
-    if (code === 0) {
-      let resultText = ''
-      try {
-        // claude --output-format json may output multiple JSON objects (streaming)
-        // Try parsing the last complete JSON object, or the whole thing
-        const trimmed = stdout.trim()
-        let parsed = null
-        // Try whole output as single JSON
-        try { parsed = JSON.parse(trimmed) } catch {
-          // Try last line (streaming mode outputs one JSON per line)
-          const lines = trimmed.split('\n').filter(l => l.trim())
-          for (let i = lines.length - 1; i >= 0; i--) {
-            try { parsed = JSON.parse(lines[i]); break } catch { /* try next */ }
-          }
-        }
-        if (parsed) {
-          resultText = parsed.result || parsed.text || parsed.content || ''
-          // If result is still an object/array, stringify it
-          if (typeof resultText !== 'string') resultText = JSON.stringify(resultText)
-        }
-        if (!resultText) resultText = trimmed
-      } catch {
-        resultText = stdout.trim()
-      }
+    .then((resultText) => {
+      if (entry.currentTask?.assignmentId === assignment.id) entry.currentTask = null
+      let result = typeof resultText === 'string' ? resultText : String(resultText ?? '')
       // Truncate to max length
-      if (typeof resultText === 'string' && resultText.length > MAX_RESULT_LEN) {
-        resultText = resultText.slice(0, MAX_RESULT_LEN - 3) + '...'
+      if (result.length > MAX_RESULT_LEN) {
+        result = result.slice(0, MAX_RESULT_LEN - 3) + '...'
       }
       console.log(`[agent-runtime] Task "${assignment.taskTitle}" completed by ${agentId}`)
-      Promise.resolve(callbacks.onComplete(assignment.id, String(resultText))).catch(err =>
+      return Promise.resolve(callbacks.onComplete(assignment.id, result)).catch(err =>
         console.error(`[agent-runtime] onComplete callback error:`, err)
       )
-    } else {
-      const errorMsg = stderr.trim() || `Process exited with code ${code}`
+    })
+    .catch((err) => {
+      if (entry.currentTask?.assignmentId === assignment.id) entry.currentTask = null
+      const errorMsg = err?.name === 'AbortError' ? 'Task cancelled' : String(err?.message || err || 'Unknown error')
       console.error(`[agent-runtime] Task "${assignment.taskTitle}" failed for ${agentId}: ${errorMsg}`)
-      Promise.resolve(callbacks.onError(assignment.id, errorMsg.slice(0, 500))).catch(err =>
-        console.error(`[agent-runtime] onError callback error:`, err)
+      return Promise.resolve(callbacks.onError(assignment.id, errorMsg.slice(0, 500))).catch(cbErr =>
+        console.error(`[agent-runtime] onError callback error:`, cbErr)
       )
-    }
-  })
-
-  child.on('error', (err) => {
-    entry.currentTask = null
-    console.error(`[agent-runtime] Spawn error for ${agentId}:`, err.message)
-    Promise.resolve(callbacks.onError(assignment.id, err.message)).catch(cbErr =>
-      console.error(`[agent-runtime] onError callback error:`, cbErr)
-    )
-  })
+    })
 
   return true
 }
@@ -266,15 +198,15 @@ export function cancelTask(agentId) {
   if (!entry || !entry.currentTask) return null
   const assignmentId = entry.currentTask.assignmentId
   try {
-    entry.currentTask.childProcess.kill('SIGTERM')
-  } catch { /* already dead */ }
+    entry.currentTask.controller.abort()
+  } catch { /* already finished */ }
   entry.currentTask = null
   console.log(`[agent-runtime] Cancelled task ${assignmentId} for agent ${agentId}`)
   return assignmentId
 }
 
 /**
- * Kill all running subprocesses and stop the queue.
+ * Abort all running tasks and stop the queue.
  */
 export function shutdownAll() {
   if (queueTimer) {
@@ -284,9 +216,9 @@ export function shutdownAll() {
   for (const [agentId, entry] of registry) {
     if (entry.currentTask) {
       try {
-        entry.currentTask.childProcess.kill('SIGTERM')
-      } catch { /* already dead */ }
-      console.log(`[agent-runtime] Killed task for ${agentId} during shutdown`)
+        entry.currentTask.controller.abort()
+      } catch { /* already finished */ }
+      console.log(`[agent-runtime] Aborted task for ${agentId} during shutdown`)
     }
   }
   registry.clear()
