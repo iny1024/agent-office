@@ -97,6 +97,16 @@ const spriteAnimMap: Record<string, SpriteAnimData> = {
   'morrow-east.png': { frameWidth: 48, frameHeight: 48, frameCount: 1 },
   'morrow-north.png': { frameWidth: 48, frameHeight: 48, frameCount: 1 },
   'morrow-west.png': { frameWidth: 48, frameHeight: 48, frameCount: 1 },
+  // Custom staff sprites (mu: winged Kafra, gemini: lab-coat researcher, deepseek: apron dress)
+  'mu-front.png': { frameWidth: 72, frameHeight: 116, frameCount: 8 },
+  'mu-back.png': { frameWidth: 72, frameHeight: 116, frameCount: 8 },
+  'gemini-front.png': { frameWidth: 96, frameHeight: 96, frameCount: 4 },
+  'gemini-back.png': { frameWidth: 96, frameHeight: 96, frameCount: 4 },
+  'gemini-left.png': { frameWidth: 96, frameHeight: 96, frameCount: 4 },
+  'gemini-right.png': { frameWidth: 96, frameHeight: 96, frameCount: 4 },
+  'deepseek-front.png': { frameWidth: 56, frameHeight: 104, frameCount: 8 },
+  'deepseek-side.png': { frameWidth: 56, frameHeight: 104, frameCount: 16 },
+  'deepseek-back.png': { frameWidth: 56, frameHeight: 104, frameCount: 16 },
 }
 
 /** Get animation data for a sprite URL */
@@ -228,7 +238,47 @@ export const characterSprites: Record<string, CharacterSpriteSet> = {
     kind: 'custom',
     scale: 1.8,
     labelOffsetY: 50
-  }
+  },
+  // Custom staff: mu (winged Kafra), gemini (lab-coat researcher), deepseek (apron dress)
+  mu: {
+    id: 'mu',
+    label: '뮤',
+    idle: `${CUSTOM}/mu-front.png`,
+    active: `${CUSTOM}/mu-front.png`,
+    meeting: `${CUSTOM}/mu-front.png`,
+    paused: `${CUSTOM}/mu-front.png`,
+    blocked: `${CUSTOM}/mu-back.png`,
+    portrait: `${CUSTOM}/mu-portrait.png`,
+    kind: 'custom',
+    scale: 0.85,
+    labelOffsetY: 36
+  },
+  gemini: {
+    id: 'gemini',
+    label: '제미니',
+    idle: `${CUSTOM}/gemini-front.png`,
+    active: `${CUSTOM}/gemini-right.png`,
+    meeting: `${CUSTOM}/gemini-left.png`,
+    paused: `${CUSTOM}/gemini-front.png`,
+    blocked: `${CUSTOM}/gemini-back.png`,
+    portrait: `${CUSTOM}/gemini-portrait.png`,
+    kind: 'custom',
+    scale: 1,
+    labelOffsetY: 36
+  },
+  deepseek: {
+    id: 'deepseek',
+    label: '딥',
+    idle: `${CUSTOM}/deepseek-front.png`,
+    active: `${CUSTOM}/deepseek-side.png`,
+    meeting: `${CUSTOM}/deepseek-side.png`,
+    paused: `${CUSTOM}/deepseek-front.png`,
+    blocked: `${CUSTOM}/deepseek-back.png`,
+    portrait: `${CUSTOM}/deepseek-portrait.png`,
+    kind: 'custom',
+    scale: 0.9,
+    labelOffsetY: 36
+  },
 }
 
 /** Get the correct sprite URL for a character based on their presence state */
