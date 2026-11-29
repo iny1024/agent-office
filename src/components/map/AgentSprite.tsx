@@ -38,7 +38,8 @@ function AnimatedSpriteImg({ spriteSet, animData, spriteUrl, frame, onError }: {
           height: h,
           width: 'auto',
           imageRendering: 'pixelated',
-          marginLeft: -(frame * w),
+          transform: `translateX(${-(frame * w)}px)`,
+          willChange: 'transform',
           pointerEvents: 'none'
         }}
         draggable={false}

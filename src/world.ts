@@ -250,7 +250,7 @@ export const characterSprites: Record<string, CharacterSpriteSet> = {
     blocked: `${CUSTOM}/mu-back.png`,
     portrait: `${CUSTOM}/mu-portrait.png`,
     kind: 'custom',
-    scale: 0.85,
+    scale: 1,
     labelOffsetY: 36
   },
   gemini: {
@@ -276,7 +276,7 @@ export const characterSprites: Record<string, CharacterSpriteSet> = {
     blocked: `${CUSTOM}/deepseek-back.png`,
     portrait: `${CUSTOM}/deepseek-portrait.png`,
     kind: 'custom',
-    scale: 0.9,
+    scale: 1,
     labelOffsetY: 36
   },
 }
