@@ -62,7 +62,12 @@ export function AgentSprite({ agent, presenceColors, onClick, selected, hovered,
   const { rooms, agentSeats, agentBubbles } = useOffice()
   const [spriteFailed, setSpriteFailed] = useState(false)
   const room = rooms.find(r => r.id === agent.roomId)
-  const seat = agentSeats[agent.id]
+  // Fallback seat: an agent must never vanish from the map just because the
+  // server snapshot has no seat row for it (e.g. the world-entity row was
+  // never created or was lost). Without this, AgentSprite returned null and
+  // the avatar — label, badge and all — disappeared at the next snapshot
+  // poll, seconds after it had appeared from an optimistic local seat.
+  const seat = agentSeats[agent.id] ?? { xPct: 50, yPct: 50 }
 
   const spriteSet = characterSprites[agent.id]
   const spriteUrl = spriteSet ? getCharacterSprite(spriteSet, agent.effectivePresence) : null
@@ -74,7 +79,7 @@ export function AgentSprite({ agent, presenceColors, onClick, selected, hovered,
   const isIdle = agent.effectivePresence === 'off_hours' || agent.effectivePresence === 'paused'
   const showFocusBubble = !taskBubble && (selected || hovered)
 
-  if (!room || !seat) return null
+  if (!room) return null
 
   return (
     <div

@@ -32,10 +32,17 @@ export function createJsonContext(stateFile: string, resultsDir: string): ApiCon
 
     async getSnapshot(): Promise<SnapshotData> {
       const s = read()
+      // Backfill: every agent must have a seat, otherwise the client hides
+      // its sprite entirely. Agents can lack a seat entry (created before
+      // seats were recorded, or the state file was reset).
+      const agentSeats: Record<string, unknown> = { ...((s.agentSeats as Record<string, unknown>) || {}) }
+      for (const a of ((s.agents as Record<string, unknown>[]) || [])) {
+        if (typeof a.id === 'string' && !agentSeats[a.id]) agentSeats[a.id] = { xPct: 50, yPct: 50 }
+      }
       return {
         agents: (s.agents as unknown[]) || [],
         rooms: (s.rooms as unknown[]) || [],
-        agentSeats: (s.agentSeats as Record<string, unknown>) || {},
+        agentSeats,
         workdayPolicy: s.workdayPolicy || {},
         activity: (s.activity as unknown[]) || [],
         assignments: (s.assignments as unknown[]) || [],
@@ -104,6 +111,19 @@ export function createJsonContext(stateFile: string, resultsDir: string): ApiCon
         const agent = agents.find(a => a.id === id)
         if (!agent) return false
         for (const [k, v] of Object.entries(patch)) agent[k] = v
+        // A drag sends xPct/yPct: persist them into agentSeats as well.
+        // Previously they were only written onto the agent object, so the
+        // next snapshot poll snapped the avatar back (or hid it entirely
+        // when the agent had no seat entry yet).
+        if (typeof patch.xPct === 'number' || typeof patch.yPct === 'number') {
+          const seats = (s.agentSeats as Record<string, { xPct: number; yPct: number }>) || {}
+          const prev = seats[id] || { xPct: 50, yPct: 50 }
+          seats[id] = {
+            xPct: typeof patch.xPct === 'number' ? patch.xPct : prev.xPct,
+            yPct: typeof patch.yPct === 'number' ? patch.yPct : prev.yPct,
+          }
+          s.agentSeats = seats
+        }
         s.lastUpdatedAt = now()
         write(s)
         return true

@@ -119,6 +119,13 @@ export function createDrizzleContext(
       for (const e of worldEntities) {
         agentSeats[e.agentId] = { xPct: e.anchorXPct, yPct: e.anchorYPct }
       }
+      // Backfill: every agent in the snapshot must have a seat. An agent can
+      // exist without a world-entity row (created before the row existed, or
+      // the row was lost), and without this the client hides its sprite
+      // entirely. Default such agents to the centre of their room.
+      for (const a of agentCards) {
+        if (!agentSeats[a.id]) agentSeats[a.id] = { xPct: 50, yPct: 50 }
+      }
 
       // Map webhooks - parse events JSON for SQLite
       const webhookCards = webhooks.map(w => ({
@@ -255,7 +262,15 @@ export function createDrizzleContext(
       if (typeof patch.xPct === 'number') worldUpdates.anchorXPct = patch.xPct
       if (typeof patch.yPct === 'number') worldUpdates.anchorYPct = patch.yPct
       if (Object.keys(worldUpdates).length > 1) {
-        await db.update(schema.officeWorldEntities).set(worldUpdates).where(eq(schema.officeWorldEntities.agentId, id))
+        // Upsert: a drag PATCH must also work for agents that have no
+        // world-entity row yet. A plain update would silently affect 0 rows
+        // and the dragged position would be wiped at the next snapshot poll.
+        await db.insert(schema.officeWorldEntities).values({
+          agentId: id,
+          roomId: (worldUpdates.roomId as string | undefined) ?? 'commons',
+          anchorXPct: (worldUpdates.anchorXPct as number | undefined) ?? 50,
+          anchorYPct: (worldUpdates.anchorYPct as number | undefined) ?? 50,
+        }).onConflictDoUpdate({ target: schema.officeWorldEntities.agentId, set: worldUpdates })
       }
       return true
     },
